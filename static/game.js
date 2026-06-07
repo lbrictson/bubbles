@@ -12,19 +12,23 @@
 
   // Canvas sizing — scale the backing store by devicePixelRatio so drawing
   // stays crisp on high-density phone screens, but keep coordinates in CSS px.
+  // We let CSS (#game { width:100vw; height:100dvh }) own the *display* size and
+  // measure the element here rather than reading window.innerWidth/innerHeight —
+  // those read stale on mobile at the instant fullscreenchange fires, whereas
+  // the resolved element box is correct once layout settles. JS only sets the
+  // backing store, never an inline width/height that would override the CSS.
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 3);
-    width = window.innerWidth;
-    height = window.innerHeight;
+    const rect = canvas.getBoundingClientRect();
+    width = Math.round(rect.width) || window.innerWidth;
+    height = Math.round(rect.height) || window.innerHeight;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
-    canvas.style.width = width + "px";
-    canvas.style.height = height + "px";
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    reflowField();
   }
   window.addEventListener("resize", resize);
   window.addEventListener("orientationchange", resize);
-  resize();
 
   // --- Fullscreen toggle (Fullscreen API, with webkit fallback). ---
   function fullscreenElement() {
@@ -51,7 +55,13 @@
 
   function onFullscreenChange() {
     document.body.classList.toggle("is-fullscreen", !!fullscreenElement());
+    // Mobile browsers often haven't reflowed to the new viewport at the instant
+    // this event fires, so dimensions read stale. Re-measure now, on the next
+    // frame, and once more after a short delay to catch late reflow (e.g. the
+    // browser-chrome animation). resize() is idempotent, so the repeats are safe.
     resize();
+    requestAnimationFrame(resize);
+    setTimeout(resize, 250);
   }
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("webkitfullscreenchange", onFullscreenChange);
@@ -142,11 +152,43 @@
     bubbles.push(b);
   }
 
+  // Target count scales with width; recomputed on every resize so a larger
+  // fullscreen viewport gets a fuller field and a smaller one trims down.
+  let TARGET_BUBBLES = 0;
+
+  function computeTarget() {
+    TARGET_BUBBLES = Math.round(Math.min(28, Math.max(10, width / 28)));
+  }
+
+  // Reconcile the existing field to the current width/height after a resize:
+  // recompute the target, clamp any bubble (and its wobble anchor) that now sits
+  // outside the new bounds, and trim overflow. The frame loop refills lazily.
+  function reflowField() {
+    computeTarget();
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      const minX = b.radius;
+      const maxX = Math.max(b.radius, width - b.radius);
+      // Clamp the wobble anchor so sin() wobble can't push bubbles off-screen,
+      // then snap the live x in too (handles the viewport shrinking, e.g. on
+      // exiting fullscreen — otherwise bubbles get stranded off the right edge).
+      b.baseX = Math.min(maxX, Math.max(minX, b.baseX));
+      b.x = Math.min(maxX, Math.max(minX, b.x));
+    }
+    if (bubbles.length > TARGET_BUBBLES) {
+      bubbles.length = TARGET_BUBBLES;
+    }
+  }
+
   // Seed the screen so it isn't empty on load.
-  const TARGET_BUBBLES = Math.round(Math.min(28, Math.max(10, width / 28)));
+  computeTarget();
   for (let i = 0; i < TARGET_BUBBLES; i++) {
     spawnBubble(true);
   }
+
+  // Initial sizing — done here, after `bubbles` exists, because resize() now
+  // calls reflowField() which reads the bubbles array.
+  resize();
 
   function drawBubble(b) {
     const x = b.x;
